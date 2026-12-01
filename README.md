@@ -1,38 +1,30 @@
 # RustKernelix
 
-**Nix framework for building out-of-tree Rust Linux kernel modules.**
-
-Build, validate, and deploy Rust kernel modules with Nix — using the kernel's
-own build system (Kbuild), not cargo.
+Build and deploy out-of-tree Rust Linux kernel modules with Nix.
 
 [![License: GPL-2.0](https://img.shields.io/badge/License-GPL--2.0-blue.svg)](LICENSE)
 
 ## Why RustKernelix?
 
-Linux kernel modules written in Rust must be compiled through Kbuild, not
-`cargo build`. Kbuild ensures correct compiler flags, bindgen invocations, and
-ABI compatibility with the running kernel. RustKernelix wraps this into a
-single Nix function call.
+Linux Rust kernel modules must be built through Kbuild (`make -C $KDIR`), not
+`cargo build`. Kbuild supplies the required compiler flags and bindgen
+invocations, and RustKernelix uses the rustc from the target kernel's
+`moduleBuildDependencies` so the module matches the ABI of the kernel that will
+load it.
 
-**Key features:**
-
-- **Kbuild-native builds** — uses `make -C $KDIR`, not cargo. Correct by construction.
-- **ABI-safe** — builds with the kernel's own rustc from `moduleBuildDependencies`.
-- **Eval-time validation** — catches rustc version mismatches before the build starts.
-- **NixOS module** — wire built modules into `boot.extraModulePackages` declaratively.
-- **Dev shell** — rust-analyzer, clippy, and fmt with the exact toolchain your kernel uses.
-- **Userspace tool builder** — build companion CLI tools with crane.
-- **Flake template** — `nix flake init` to scaffold a new module project in seconds.
+The builder rejects kernels without `withRust = true` at evaluation time.
+If set, `rustcVersion` is checked against the kernel's bundled rustc in
+`preBuild`, before module compilation.
 
 ## Quick Start
 
-Scaffold a new project:
+Scaffold a project with `nix flake init`:
 
 ```bash
 nix flake init -t codeberg:caniko/RustKernelix
 ```
 
-Or add RustKernelix to an existing flake:
+Or add this input to an existing flake:
 
 ```nix
 {
@@ -72,9 +64,9 @@ Or add RustKernelix to an existing flake:
 }
 ```
 
-Your `src/` directory needs three files:
+Add three files to `src/`:
 
-**`src/my_module.rs`** — the Rust module:
+**`src/my_module.rs`**:
 ```rust
 // SPDX-License-Identifier: GPL-2.0
 use kernel::prelude::*;
@@ -122,15 +114,13 @@ clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) LLVM=1 clean
 ```
 
-Build it:
+Build the module:
 
 ```bash
 nix build
 ```
 
 ### NixOS Module
-
-RustKernelix provides a NixOS module for declarative module loading:
 
 ```nix
 # In your NixOS configuration:
@@ -144,12 +134,10 @@ RustKernelix provides a NixOS module for declarative module loading:
 }
 ```
 
-This wires your packages into `boot.extraModulePackages` and module names into
-`boot.kernelModules`.
-
 ### Development Shell
 
-Get a shell with the exact Rust toolchain your kernel uses:
+Pass your kernel's exact `rustcVersion` to pin a matching toolchain with
+rust-analyzer, clippy, fmt, rust-src, clang, and LLVM:
 
 ```nix
 devShells.${system}.default = rustkernelix.lib.mkDevShell {
@@ -158,12 +146,10 @@ devShells.${system}.default = rustkernelix.lib.mkDevShell {
 };
 ```
 
-Includes rust-analyzer, rust-src, clang, and LLVM.
-
 ### Userspace Companion Tools
 
-Build Rust CLI tools that accompany your kernel module (e.g., configuration
-utilities, monitoring tools):
+Build companion CLI tools with [crane](https://github.com/ipetkov/crane) for
+incremental builds and artifact caching:
 
 ```nix
 packages.${system}.my-tool = rustkernelix.lib.buildUserspaceTool {
@@ -174,12 +160,9 @@ packages.${system}.my-tool = rustkernelix.lib.buildUserspaceTool {
 };
 ```
 
-Uses [crane](https://github.com/ipetkov/crane) under the hood for incremental
-builds and artifact caching.
-
 ## Prerequisites
 
-Your kernel must have Rust support enabled. In NixOS:
+The kernel needs `CONFIG_RUST=y`, which `withRust = true` enables. In NixOS:
 
 ```nix
 boot.kernelPackages = pkgs.linuxPackages_latest.extend (final: prev: {
@@ -193,13 +176,9 @@ Or override the kernel directly:
 kernel = pkgs.linuxPackages_latest.kernel.override { withRust = true; };
 ```
 
-The kernel's `CONFIG_RUST=y` must be set, which `withRust = true` handles.
-
 ## API Reference
 
 ### `lib.buildRustKernelModule`
-
-Build an out-of-tree Rust kernel module using Kbuild.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -207,13 +186,11 @@ Build an out-of-tree Rust kernel module using Kbuild.
 | `src` | path | yes | Directory containing Kbuild + `.rs` files |
 | `pname` | string | yes | Package name |
 | `version` | string | yes | Package version |
-| `rustcVersion` | string | no | Expected rustc version; validated at eval time and build time |
+| `rustcVersion` | string | no | Expected kernel rustc version; checked in `preBuild` before module compilation |
 | `extraMakeFlags` | list | no | Additional flags passed to Kbuild |
 | `meta` | attrs | no | Additional meta attributes |
 
 ### `lib.mkDevShell`
-
-Create a development shell with a Rust toolchain matching the kernel.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -222,7 +199,7 @@ Create a development shell with a Rust toolchain matching the kernel.
 
 ### `lib.buildUserspaceTool`
 
-Build a userspace Rust tool using crane. For CLI tools, NOT kernel modules.
+For CLI tools, NOT kernel modules.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -233,8 +210,6 @@ Build a userspace Rust tool using crane. For CLI tools, NOT kernel modules.
 | `rustcVersion` | string | no | Rust toolchain version (defaults to latest stable) |
 
 ### `nixosModules.default`
-
-NixOS module for loading built kernel modules.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
@@ -251,14 +226,15 @@ extra-substituters = https://rustkernelix.cachix.org
 extra-trusted-public-keys = rustkernelix.cachix.org-1:PLACEHOLDER
 ```
 
-If you use RustKernelix as a flake input, the `nixConfig` block will prompt you
-to trust the cache automatically.
+RustKernelix's own flake declares this cache in `nixConfig`, so Nix prompts for
+trust when evaluating it directly. When using RustKernelix as a flake input,
+add the substituter and key to your own `nixConfig` or Nix configuration.
 
 ## Troubleshooting
 
 ### "kernel does not have Rust support (withRust != true)"
 
-Your kernel package was not built with Rust. Override it:
+Enable Rust in the kernel package:
 
 ```nix
 kernel = pkgs.linuxPackages_latest.kernel.override { withRust = true; };
@@ -266,36 +242,30 @@ kernel = pkgs.linuxPackages_latest.kernel.override { withRust = true; };
 
 ### "rustc not found in PATH"
 
-The kernel's `moduleBuildDependencies` does not include the Rust toolchain.
-This means `CONFIG_RUST` was not enabled during the kernel build. Rebuild
-the kernel with `withRust = true`.
+The kernel's `moduleBuildDependencies` lacks the Rust toolchain. Check
+`CONFIG_RUST` and rebuild the kernel with `withRust = true`.
 
 ### "rustc version mismatch"
 
-The `rustcVersion` you specified does not match the kernel's bundled rustc.
-Either:
-- Update `rustcVersion` to match (check `nix eval --raw '.#kernel.modDirVersion'`)
-- Rebuild the kernel with the expected Rust version
+Set `rustcVersion` to the rustc version printed after `Found:` in the error, or
+rebuild the kernel with the expected Rust version. If your flake exposes the
+kernel package as `kernel`, run `nix eval --raw '.#kernel.modDirVersion'` to
+confirm the target kernel version.
 
 ### "rust-overlay does not provide rustc X.Y.Z"
 
-The version string is invalid or not yet available in rust-overlay. Check
-[rust-overlay releases](https://github.com/oxalica/rust-overlay) for
-supported versions.
+The version is invalid or not yet available. Check
+[rust-overlay releases](https://github.com/oxalica/rust-overlay).
 
 ## Examples
 
-See [`examples/hello-rust-mod/`](examples/hello-rust-mod/) for a minimal
-working kernel module.
+[`examples/hello-rust-mod/`](examples/hello-rust-mod/) is a minimal working module.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, formatting,
-and submission guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, formatting, and submissions.
 
 ## License
 
-GPL-2.0-only. See [LICENSE](LICENSE).
-
-Kernel modules must be GPL-licensed to access kernel symbols. This applies to
-both the framework and all modules built with it.
+The framework is GPL-2.0-only; see [LICENSE](LICENSE). Out-of-tree modules need
+a GPL-compatible license to access GPL-only kernel symbols.
