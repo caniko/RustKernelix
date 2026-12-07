@@ -8,11 +8,12 @@ Build and deploy out-of-tree Rust Linux kernel modules with Nix.
 
 Linux Rust kernel modules must be built through Kbuild (`make -C $KDIR`), not
 `cargo build`. Kbuild supplies the required compiler flags and bindgen
-invocations, and RustKernelix uses the rustc from the target kernel's
-`moduleBuildDependencies` so the module matches the ABI of the kernel that will
-load it.
+invocations, and RustKernelix uses the rustc from the supplied `kernel`'s
+`moduleBuildDependencies` so the module matches the ABI of that kernel. On
+NixOS, build against `config.boot.kernelPackages.kernel` so the module matches
+the booted kernel.
 
-The builder rejects kernels without `withRust = true` at evaluation time.
+The builder rejects kernels without `kernel.withRust == true` at evaluation time.
 If set, `rustcVersion` is checked against the kernel's bundled rustc in
 `preBuild`, before module compilation.
 
@@ -52,7 +53,11 @@ Or add this input to an existing flake:
   outputs = { nixpkgs, rustkernelix, ... }: let
     system = "x86_64-linux";
     pkgs = import nixpkgs { inherit system; };
-    kernel = pkgs.linuxPackages_latest.kernel.override { withRust = true; };
+    kernel = pkgs.linuxPackages_latest.kernel.override {
+      structuredExtraConfig = {
+        RUST = pkgs.lib.kernel.yes;
+      };
+    };
   in {
     packages.${system}.default = rustkernelix.lib.buildRustKernelModule {
       inherit kernel;
@@ -74,7 +79,7 @@ use kernel::prelude::*;
 module! {
     type: MyModule,
     name: "my_module",
-    author: "Your Name",
+    authors: ["Your Name"],
     description: "My Rust kernel module",
     license: "GPL",
 }
@@ -122,13 +127,23 @@ nix build
 
 ### NixOS Module
 
+Build the module against `config.boot.kernelPackages.kernel` so it targets the
+same kernel NixOS boots:
+
 ```nix
 # In your NixOS configuration:
-{
+{ config, ... }: {
   imports = [ rustkernelix.nixosModules.default ];
 
   rustKernelix = {
-    modules = [ my-module-package ];   # Built with buildRustKernelModule
+    modules = [
+      (rustkernelix.lib.buildRustKernelModule {
+        kernel = config.boot.kernelPackages.kernel;
+        src = ./src;
+        pname = "my-module";
+        version = "0.1.0";
+      })
+    ];
     autoload = [ "my_module" ];        # Load at boot
   };
 }
@@ -137,12 +152,14 @@ nix build
 ### Development Shell
 
 Pass your kernel's exact `rustcVersion` to pin a matching toolchain with
-rust-analyzer, clippy, fmt, rust-src, clang, and LLVM:
+rust-analyzer, clippy, fmt, rust-src, clang, and LLVM. For a stock kernel from
+the same `pkgs` set, use `pkgs.rustc.version`; for custom kernels, use the
+rustc version reported in the builder's `preBuild` log:
 
 ```nix
 devShells.${system}.default = rustkernelix.lib.mkDevShell {
   inherit system;
-  rustcVersion = "1.85.0";  # Must match your kernel's Rust version
+  rustcVersion = pkgs.rustc.version;  # Must match your kernel's Rust version
 };
 ```
 
@@ -162,18 +179,27 @@ packages.${system}.my-tool = rustkernelix.lib.buildUserspaceTool {
 
 ## Prerequisites
 
-The kernel needs `CONFIG_RUST=y`, which `withRust = true` enables. In NixOS:
+The kernel needs `CONFIG_RUST=y` (which causes nixpkgs to derive
+`kernel.withRust = true`, the attribute RustKernelix checks). In NixOS:
 
 ```nix
 boot.kernelPackages = pkgs.linuxPackages_latest.extend (final: prev: {
-  kernel = prev.kernel.override { withRust = true; };
+  kernel = prev.kernel.override {
+    structuredExtraConfig = {
+      RUST = pkgs.lib.kernel.yes;
+    };
+  };
 });
 ```
 
 Or override the kernel directly:
 
 ```nix
-kernel = pkgs.linuxPackages_latest.kernel.override { withRust = true; };
+kernel = pkgs.linuxPackages_latest.kernel.override {
+  structuredExtraConfig = {
+    RUST = pkgs.lib.kernel.yes;
+  };
+};
 ```
 
 ## API Reference
@@ -182,7 +208,7 @@ kernel = pkgs.linuxPackages_latest.kernel.override { withRust = true; };
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `kernel` | package | yes | Kernel package with `withRust = true` |
+| `kernel` | package | yes | Kernel package with `kernel.withRust == true` (enabled via `CONFIG_RUST=y`) |
 | `src` | path | yes | Directory containing Kbuild + `.rs` files |
 | `pname` | string | yes | Package name |
 | `version` | string | yes | Package version |
@@ -195,7 +221,7 @@ kernel = pkgs.linuxPackages_latest.kernel.override { withRust = true; };
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `system` | string | yes | Architecture (e.g., `"x86_64-linux"`) |
-| `rustcVersion` | string | yes | Exact rustc version to pin (e.g., `"1.85.0"`) |
+| `rustcVersion` | string | yes | Exact rustc version to pin (e.g., `pkgs.rustc.version`) |
 
 ### `lib.buildUserspaceTool`
 
@@ -214,36 +240,34 @@ For CLI tools, NOT kernel modules.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `rustKernelix.modules` | list of packages | `[]` | Module packages for `boot.extraModulePackages` |
-| `rustKernelix.autoload` | list of strings | `[]` | Module names for `boot.kernelModules` |
+| `rustKernelix.autoload` | list of strings | `[]` | Module names for `boot.kernelModules` (applied only when `rustKernelix.modules` is non-empty) |
 
 ## Binary Cache
 
-RustKernelix publishes pre-built artifacts to Cachix. Add to your NixOS
-configuration or `~/.config/nix/nix.conf`:
-
-```
-extra-substituters = https://rustkernelix.cachix.org
-extra-trusted-public-keys = rustkernelix.cachix.org-1:PLACEHOLDER
-```
-
-RustKernelix's own flake declares this cache in `nixConfig`, so Nix prompts for
-trust when evaluating it directly. When using RustKernelix as a flake input,
-add the substituter and key to your own `nixConfig` or Nix configuration.
+A public Cachix binary cache (`rustkernelix.cachix.org`) is planned, but a
+verified public signing key is not yet published in `flake.nix`. Do not add a
+placeholder key to your Nix configuration; cache setup instructions will be
+added once a verified key is available.
 
 ## Troubleshooting
 
 ### "kernel does not have Rust support (withRust != true)"
 
-Enable Rust in the kernel package:
+Enable `CONFIG_RUST=y` in the kernel package (nixpkgs derives `kernel.withRust`
+from `CONFIG_RUST`):
 
 ```nix
-kernel = pkgs.linuxPackages_latest.kernel.override { withRust = true; };
+kernel = pkgs.linuxPackages_latest.kernel.override {
+  structuredExtraConfig = {
+    RUST = pkgs.lib.kernel.yes;
+  };
+};
 ```
 
 ### "rustc not found in PATH"
 
 The kernel's `moduleBuildDependencies` lacks the Rust toolchain. Check
-`CONFIG_RUST` and rebuild the kernel with `withRust = true`.
+`CONFIG_RUST` and rebuild the kernel with `structuredExtraConfig.RUST = pkgs.lib.kernel.yes`.
 
 ### "rustc version mismatch"
 
@@ -252,14 +276,19 @@ rebuild the kernel with the expected Rust version. If your flake exposes the
 kernel package as `kernel`, run `nix eval --raw '.#kernel.modDirVersion'` to
 confirm the target kernel version.
 
-### "rust-overlay does not provide rustc X.Y.Z"
+### Missing stable toolchain in `mkDevShell` or `buildUserspaceTool`
 
-The version is invalid or not yet available. Check
-[rust-overlay releases](https://github.com/oxalica/rust-overlay).
+`mkDevShell` and `buildUserspaceTool` select stable Rust toolchains through
+`rust-overlay`. If evaluation fails because a requested `rustcVersion` is not
+present in `rust-overlay`, check
+[rust-overlay releases](https://github.com/oxalica/rust-overlay) or update the
+`rust-overlay` flake input.
 
 ## Examples
 
-[`examples/hello-rust-mod/`](examples/hello-rust-mod/) is a minimal working module.
+[`examples/hello-rust-mod/`](examples/hello-rust-mod/) is a minimal example
+module (note: it still uses the pre-6.19 `author:` field in `module!`, whereas
+Linux 6.19+ requires `authors: [...]` as shown in the walkthrough above).
 
 ## Contributing
 
