@@ -22,15 +22,21 @@ If set, `rustcVersion` is checked against the kernel's bundled rustc in
 Scaffold a project with `nix flake init`:
 
 ```bash
-nix flake init -t codeberg:caniko/RustKernelix
+nix flake init -t github:caniko/RustKernelix
 ```
+
+Note: `templates/default/` still contains an unsupported `codeberg:` flake URL
+(`templates/default/flake.nix`), an obsolete `withRust = true` kernel override,
+a hardcoded `rustcVersion`, and the pre-6.17 `author:` field in
+`src/my_module.rs`. After scaffolding, update those to match the walkthrough
+below.
 
 Or add this input to an existing flake:
 
 ```nix
 {
   inputs.rustkernelix = {
-    url = "codeberg:caniko/RustKernelix";
+    url = "github:caniko/RustKernelix";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 }
@@ -45,7 +51,7 @@ Or add this input to an existing flake:
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     rustkernelix = {
-      url = "codeberg:caniko/RustKernelix";
+      url = "github:caniko/RustKernelix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -61,7 +67,7 @@ Or add this input to an existing flake:
   in {
     packages.${system}.default = rustkernelix.lib.buildRustKernelModule {
       inherit kernel;
-      src = ./src;          # Directory with Kbuild + .rs files
+      src = ./src;          # Directory with Kbuild, Makefile, and .rs files
       pname = "my-module";
       version = "0.1.0";
     };
@@ -127,12 +133,19 @@ nix build
 
 ### NixOS Module
 
-Build the module against `config.boot.kernelPackages.kernel` so it targets the
-same kernel NixOS boots:
+Pass `rustkernelix` through `specialArgs` and build the module against
+`config.boot.kernelPackages.kernel` so it targets the same kernel NixOS boots:
 
 ```nix
-# In your NixOS configuration:
-{ config, ... }: {
+# In your system flake:
+nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+  system = "x86_64-linux";
+  specialArgs = { inherit rustkernelix; };
+  modules = [ ./configuration.nix ];
+};
+
+# In configuration.nix:
+{ config, rustkernelix, ... }: {
   imports = [ rustkernelix.nixosModules.default ];
 
   rustKernelix = {
@@ -202,6 +215,10 @@ kernel = pkgs.linuxPackages_latest.kernel.override {
 };
 ```
 
+If a kernel's `dev` output omits `scripts/target.json`, `lib/builder.nix`
+invokes the kernel's `scripts/generate_rust_target.rs` during `preBuild`, which
+panics on Linux 6.19 ARM64 kernels.
+
 ## API Reference
 
 ### `lib.buildRustKernelModule`
@@ -209,7 +226,7 @@ kernel = pkgs.linuxPackages_latest.kernel.override {
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `kernel` | package | yes | Kernel package with `kernel.withRust == true` (enabled via `CONFIG_RUST=y`) |
-| `src` | path | yes | Directory containing Kbuild + `.rs` files |
+| `src` | path | yes | Directory containing `Kbuild`, a wrapper `Makefile` (see `src/Makefile` above), and `.rs` files |
 | `pname` | string | yes | Package name |
 | `version` | string | yes | Package version |
 | `rustcVersion` | string | no | Expected kernel rustc version; checked in `preBuild` before module compilation |
@@ -287,8 +304,9 @@ or update the `rust-overlay` flake input.
 ## Examples
 
 [`examples/hello-rust-mod/`](examples/hello-rust-mod/) is a minimal example
-module (note: it still uses the pre-6.17 `author:` field in `module!`, whereas
-Linux 6.17+ requires `authors: [...]` as shown in the walkthrough above).
+module (like `templates/default/`, it still uses the pre-6.17 `author:` field in
+`module!`, whereas Linux 6.17+ requires `authors: [...]` as shown in the
+walkthrough above).
 
 ## Contributing
 
