@@ -281,14 +281,14 @@ confirm the target kernel version.
 `mkDevShell` and `buildUserspaceTool` select stable Rust toolchains through
 `rust-overlay`. If evaluation fails because a requested `rustcVersion` is not
 present in `rust-overlay`, check
-[rust-overlay releases](https://github.com/oxalica/rust-overlay) or update the
-`rust-overlay` flake input.
+[rust-overlay stable manifests](https://github.com/oxalica/rust-overlay/tree/master/manifests/stable)
+or update the `rust-overlay` flake input.
 
 ## Examples
 
 [`examples/hello-rust-mod/`](examples/hello-rust-mod/) is a minimal example
-module (note: it still uses the pre-6.19 `author:` field in `module!`, whereas
-Linux 6.19+ requires `authors: [...]` as shown in the walkthrough above).
+module (note: it still uses the pre-6.17 `author:` field in `module!`, whereas
+Linux 6.17+ requires `authors: [...]` as shown in the walkthrough above).
 
 ## Contributing
 
